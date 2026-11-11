@@ -35,7 +35,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     USERNAME=${USERNAME} \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics \
-    GZ_VERSION=fortress
+    GZ_VERSION=fortress \
+    SHELL=/bin/bash
 
 SHELL ["/bin/bash", "-c"]
 

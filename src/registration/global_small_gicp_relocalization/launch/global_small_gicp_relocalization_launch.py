@@ -26,8 +26,8 @@ def generate_launch_description():
     remappings = [("/tf", "tf"), ("/tf_static", "tf_static")]
 
     node = Node(
-        package="small_gicp_relocalization",
-        executable="small_gicp_relocalization_node",
+        package="global_small_gicp_relocalization",
+        executable="global_small_gicp_relocalization_node",
         namespace="",
         output="screen",
         emulate_tty=True,  # 开启提示颜色
@@ -39,12 +39,18 @@ def generate_launch_description():
                 "global_leaf_size": 0.25,
                 "registered_leaf_size": 0.25,
                 "max_dist_sq": 1.0,
+                # Coarse-to-fine recovery (runs at startup, on /initialpose, and after a failed fine match)
+                "coarse_leaf_size": 0.8,
+                "medium_leaf_size": 0.5,
+                "coarse_max_dist_sq": 9.0,   # 3.0 m search radius
+                "medium_max_dist_sq": 2.25,  # 1.5 m search radius
+                "min_inlier_ratio": 0.5,     # accept pose only if >= 50% of scan points match the map
                 "map_frame": "map",
                 "odom_frame": "odom",
                 "base_frame": "base_footprint",
                 "lidar_frame": "livox_frame",
                 "robot_base_frame": "base_footprint",
-                "prior_pcd_file": "/home/pio/Nav2_3D_ws/src/me_nav2_bringup/pcd/nav_test_4_27.pcd",
+                "prior_pcd_file": "/ros2_ws/src/src/me_nav2_bringup/pcd/nav_test_4_27.pcd",
                 "input_cloud_topic": "/registered_scan",
             }
         ],

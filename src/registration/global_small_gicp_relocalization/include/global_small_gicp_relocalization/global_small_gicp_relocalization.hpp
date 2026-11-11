@@ -28,6 +28,9 @@ namespace global_small_gicp_relocalization
 
 class GlobalSmallGicpRelocalizationNode : public rclcpp::Node
 {
+  using CovCloud = pcl::PointCloud<pcl::PointCovariance>;
+  using CovKdTree = small_gicp::KdTree<CovCloud>;
+
 public:
   explicit GlobalSmallGicpRelocalizationNode(const rclcpp::NodeOptions & options);
 
@@ -39,14 +42,31 @@ private:
   void initialPoseCallback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
   void preprocessTargetCloud();
 
+  // Downsample accumulated_cloud_ at leaf_size and estimate covariances
+  CovCloud::Ptr prepareSource(double leaf_size) const;
+  // One GICP pass against one resolution level of the map
+  small_gicp::RegistrationResult alignLevel(
+    const CovCloud & target, const CovKdTree & target_tree, const CovCloud & source,
+    double max_dist_sq, int max_iterations, const Eigen::Isometry3d & init_guess) const;
+  // Fraction of source points that found a map correspondence (0..1)
+  static double inlierRatio(const small_gicp::RegistrationResult & result, const CovCloud & source);
+
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pcd_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr initial_pose_sub_;
 
   float global_leaf_size_;
   float registered_leaf_size_;
-  float coarse_leaf_size_;
-  float medium_leaf_size_;
-  float fine_leaf_size_;
+  float coarse_leaf_size_;   // coarse level voxel size (map and scan)
+  float medium_leaf_size_;   // medium level voxel size (map and scan)
+  // The fine level uses global_leaf_size_ (map) and registered_leaf_size_ (scan)
+
+  float coarse_max_dist_sq_;  // correspondence distance^2 at coarse level (wide: pulls in bad guess)
+  float medium_max_dist_sq_;  // correspondence distance^2 at medium level
+  float min_inlier_ratio_;    // fine result is accepted only above this inlier ratio
+
+  // true  -> run coarse -> medium -> fine (startup, new /initialpose, or tracking failure)
+  // false -> run fine only (normal tracking)
+  bool needs_recovery_;
 
   int num_threads_;
   int num_neighbors_;
@@ -69,25 +89,20 @@ private:
   pcl::PointCloud<pcl::PointXYZ>::Ptr registered_scan_;
   pcl::PointCloud<pcl::PointXYZ>::Ptr accumulated_cloud_;
 
-  pcl::PointCloud<pcl::PointCovariance>::Ptr target_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr coarse_target_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr medium_target_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr fine_target_;
+  // Map at three resolutions. target_ is the fine level.
+  CovCloud::Ptr coarse_target_;
+  CovCloud::Ptr medium_target_;
+  CovCloud::Ptr target_;
 
-  pcl::PointCloud<pcl::PointCovariance>::Ptr source_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr coarse_source_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr medium_source_;
-  pcl::PointCloud<pcl::PointCovariance>::Ptr fine_source_;
+  // Current scan at the same three resolutions. source_ is the fine level.
+  // GICP only needs a KD-tree for the target, so there are no source trees.
+  CovCloud::Ptr coarse_source_;
+  CovCloud::Ptr medium_source_;
+  CovCloud::Ptr source_;
 
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> target_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> coarse_target_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> medium_target_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> fine_target_tree_;
-
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> coarse_source_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> medium_source_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> fine_source_tree_;
-  std::shared_ptr<small_gicp::KdTree<pcl::PointCloud<pcl::PointCovariance>>> source_tree_;
+  std::shared_ptr<CovKdTree> coarse_target_tree_;
+  std::shared_ptr<CovKdTree> medium_target_tree_;
+  std::shared_ptr<CovKdTree> target_tree_;
 
   std::shared_ptr<
     small_gicp::Registration<small_gicp::GICPFactor, small_gicp::ParallelReductionOMP>>
@@ -101,6 +116,6 @@ private:
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 };
 
-}  // namespace small_gicp_relocalization
+}  // namespace global_small_gicp_relocalization
 
-#endif  // SMALL_GICP_RELOCALIZATION__SMALL_GICP_RELOCALIZATION_HPP_
+#endif  // GLOBAL_SMALL_GICP_RELOCALIZATION_HPP_

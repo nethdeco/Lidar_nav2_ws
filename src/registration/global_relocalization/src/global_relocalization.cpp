@@ -15,7 +15,7 @@ GlobalRelocalization::GlobalRelocalization() : Node("global_relocalization")
   registered_leaf_size_ = 0.25;
   num_threads_ = 4;
   num_neighbors_ = 20;
-  prior_pcd_file_ = "/home/pio/Nav2_3D_ws/src/me_nav2_bringup/pcd/nav_test_4_27.pcd";
+  prior_pcd_file_ = "ros2_ws/src/src/me_nav2_bringup/pcd/nav_test_4_27.pcd";
   
   // 初始化位姿
   // [x, y, z, roll, pitch, yaw] - init_pose parameters
