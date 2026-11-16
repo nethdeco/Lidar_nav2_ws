@@ -15,14 +15,14 @@ A ROS 2-based 3D LiDAR autonomous navigation system
 
 Key features:
 
-- **3D relocalization** - Global relocalization based on small_gicp and KISS-Matcher
+- **3D relocalization** - Global relocalization based on small_gicp (single-pass or coarse-to-fine) and KISS-Matcher
 - **Dual LIO backends** - Flexible switching between FAST-LIO2 and Point-LIO
 - **Simulation-to-real consistency** - The same navigation stack is used; only the sensor driver and URDF differ
 - **Complete toolchain** - Scripted workflow for build, mapping, map saving, and navigation
 
 Data pipeline:
 
-> LiDAR/IMU &rarr; LIO (FAST-LIO or Point-LIO) &rarr; TF bridge (`lio_interface`) &rarr; odom TF and `/registered_scan` (`sensor_scan_generation`) &rarr; 3D-to-2D slicing (`pointcloud_to_laserscan`) &rarr; relocalization (`small_gicp_relocalization` or `global_relocalization_kiss_matcher`) &rarr; Nav2 (DWB + Navfn)
+> LiDAR/IMU &rarr; LIO (FAST-LIO or Point-LIO) &rarr; TF bridge (`lio_interface`) &rarr; odom TF and `/registered_scan` (`sensor_scan_generation`) &rarr; 3D-to-2D slicing (`pointcloud_to_laserscan`) &rarr; relocalization (`small_gicp_relocalization`, `global_small_gicp_relocalization` or `global_relocalization_kiss_matcher`) &rarr; Nav2 (DWB + Navfn)
 
 TF tree: **`map` &rarr; `odom` &rarr; `base_footprint` &rarr; `chassis` &rarr; `livox_frame`**
 
@@ -84,6 +84,14 @@ cd scripts
 
 Use **"Nav2 Goal"** in RViz to send a navigation goal.
 
+tmux alternatives (one terminal, three windows; attach with `tmux attach -t <session>`):
+
+```bash
+cd scripts
+./nav2_sim_tmux.sh        # session nav2_sim:      KISS-Matcher + small_gicp relocalization
+./nav2_sim_gicp_tmux.sh   # session nav2_sim_gicp: coarse-to-fine small_gicp relocalization
+```
+
 ### 3.3 Real-Robot Mapping
 
 ```bash
@@ -102,12 +110,13 @@ cd scripts
 
 This includes `small_gicp_relocalization` and performs relocalization against a prior PCD map.
 
-### 3.5 Global Relocalization: Three Options
+### 3.5 Global Relocalization: Four Options
 
-The system provides three 3D relocalization options based on a prior PCD map:
+The system provides four 3D relocalization options based on a prior PCD map:
 
 - **KISS-Matcher + small_gicp**: Suitable when the robot's initial pose is unknown, **"2D Pose Estimate"** is inaccurate, or pure small_gicp cannot converge because the initial guess is too far from the true pose. `global_relocalization_kiss_matcher` first accumulates `/registered_scan` for global coarse registration. After successful initialization, it switches to small_gicp continuous tracking and continuously publishes `map` &rarr; `odom`.
 - **Pure small_gicp**: Suitable when the robot's approximate initial pose is known. By default, it starts converging near (0,0,0). You can customize the startup pose in the `small_gicp_relocalization` launch file or provide an initial pose in RViz with **"2D Pose Estimate"**. `small_gicp_relocalization` then registers against the prior map, converges faster, keeps the workflow simpler, and continuously publishes `map` &rarr; `odom`.
+- **Coarse-to-fine small_gicp**: Suitable when the approximate initial pose is known but may be **slightly wrong** (roughly 1-3 m / 20-30&deg;), for example an imprecise `init_pose` or a rough **"2D Pose Estimate"** click. `global_small_gicp_relocalization` matches the scan against the prior map at three resolutions (coarse 0.8 m &rarr; medium 0.5 m &rarr; fine 0.25 m) to pull in the wrong guess, then tracks with a single fine GICP pass. Every result must pass an inlier-ratio check before it is published, and if tracking fails the node automatically runs coarse-to-fine again. It continuously publishes `map` &rarr; `odom`. It does not search the whole map; for a completely unknown pose use KISS-Matcher.
 - **ICP registration**: Similar use case to pure small_gicp, but relocalization is performed only once at startup. It does not continue maintaining `map` &rarr; `odom`.
 
 Before use, confirm that the prior point-cloud path is correct:
@@ -115,6 +124,7 @@ Before use, confirm that the prior point-cloud path is correct:
 ```bash
 vim src/registration/small_gicp_relocalization/launch/small_gicp_relocalization_launch.py
 vim src/registration/global_relocalization_kiss_matcher/launch/global_kiss_matcher_relocalization_launch.py
+vim src/registration/global_small_gicp_relocalization/launch/global_small_gicp_relocalization_launch.py
 ```
 
 Check the following carefully:
@@ -160,6 +170,22 @@ ros2 topic hz /registered_scan
 
 When `KISSMatcher initialization succeeded` appears in the log, global initialization has succeeded and the node will enter the small_gicp continuous-tracking stage. If `KISSMatcher initialization failed` keeps appearing, common causes include insufficient overlap between the accumulated local cloud and the prior map, sparse point clouds, or mismatched `prior_pcd_file` / frame settings.
 
+To use coarse-to-fine small_gicp, use the dedicated tmux script, which starts it instead of KISS-Matcher:
+
+```bash
+source install/setup.bash
+cd scripts
+./nav2_sim_gicp_tmux.sh
+```
+
+Or start it on its own (make sure no other relocalization node is running):
+
+```bash
+ros2 launch global_small_gicp_relocalization global_small_gicp_relocalization_launch.py
+```
+
+Give it a rough starting pose with `init_pose` in the launch file or with RViz **"2D Pose Estimate"**. In the log, `Coarse-to-fine: ...` means it is searching around the guess, and `Pose recovered (fine inlier ratio ...)` means it locked on and switched to normal tracking. If `Fine GICP rejected ...` keeps appearing, the guess is too far off: give a better **"2D Pose Estimate"**, increase `coarse_max_dist_sq`, or use KISS-Matcher.
+
 ## 4. Packages
 
 The workspace contains **19 ROS 2 packages** under `src/`:
@@ -173,6 +199,7 @@ The workspace contains **19 ROS 2 packages** under `src/`:
 **Registration and Relocalization** (`src/registration/`)
 
 - `small_gicp_relocalization` - Relocalization when the approximate startup pose is known: 3D point-cloud registration based on small_gicp
+- `global_small_gicp_relocalization` - Coarse-to-fine small_gicp relocalization: recovers from a slightly wrong initial pose (coarse &rarr; medium &rarr; fine GICP with an inlier-ratio check), then tracks `map` &rarr; `odom`
 - `global_relocalization_kiss_matcher` - KISS-Matcher + small_gicp global relocalization: coarse registration without an initial guess, followed by GICP continuous tracking of `map` &rarr; `odom`
 - `KISS-Matcher` - ICRA 2025: Fast global point-cloud registration (FPFH + TEASER++ + small_gicp)
 
@@ -219,6 +246,7 @@ The workspace contains **19 ROS 2 packages** under `src/`:
 - `registration/icp_registration/config/icp.yaml` - ICP registration parameters
 - `registration/global_relocalization_kiss_matcher/launch/global_kiss_matcher_relocalization_launch.py` - KISS-Matcher global relocalization launch parameters
 - `registration/global_relocalization_kiss_matcher/config/alignment_config.yaml` - Example KISS-Matcher frame-to-frame/global registration parameters
+- `registration/global_small_gicp_relocalization/launch/global_small_gicp_relocalization_launch.py` - Coarse-to-fine small_gicp relocalization launch parameters
 
 ### 5.2 Nav2 Parameter Highlights
 
@@ -286,6 +314,28 @@ lidar_frame: livox_frame
 
 The global initialization stage requires sufficient geometric overlap. When the robot has just started, slowly rotate in place or move a short distance so `/registered_scan` can accumulate a more complete local structure. After successful initialization, the node automatically enters continuous tracking.
 
+### 5.6 `global_small_gicp_relocalization` Parameters
+
+`global_small_gicp_relocalization_node` runs a 2 Hz matching loop and publishes `map` &rarr; `odom` at 20 Hz. Each cycle has two modes:
+
+1. **Recovery** (at startup, after RViz **"2D Pose Estimate"**, or after a failed match): coarse (0.8 m voxels, 3.0 m search radius, 30 iterations) &rarr; medium (0.5 m, 1.5 m, 20 iterations) &rarr; fine. Each level starts from the previous level's result.
+2. **Tracking** (after a good match): fine only (0.25 m voxels, 1.0 m search radius, 10 iterations), starting from the last accepted pose.
+
+A fine result is accepted only if GICP converged **and** at least `min_inlier_ratio` of the scan points found a map point within the search radius. Otherwise the last good `map` &rarr; `odom` is kept and the next cycle runs recovery, so a wrong coarse match cannot move the robot to a wrong place.
+
+Parameters (in addition to the common ones listed in 5.5: `prior_pcd_file`, `input_cloud_topic`, frames, `init_pose`, `num_threads`, `num_neighbors`):
+
+| Parameter | Default | Description |
+|------|--------|------|
+| `global_leaf_size` | `0.25` | Fine level: map voxel size [m] |
+| `registered_leaf_size` | `0.25` | Fine level: scan voxel size [m] |
+| `max_dist_sq` | `1.0` | Fine level: squared correspondence distance [m&sup2;] (1.0 m) |
+| `coarse_leaf_size` | `0.8` | Coarse level: map and scan voxel size [m] |
+| `coarse_max_dist_sq` | `9.0` | Coarse level: squared correspondence distance [m&sup2;] (3.0 m). Increase (e.g. `16.0` = 4 m) to recover from larger errors |
+| `medium_leaf_size` | `0.5` | Medium level: map and scan voxel size [m] |
+| `medium_max_dist_sq` | `2.25` | Medium level: squared correspondence distance [m&sup2;] (1.5 m) |
+| `min_inlier_ratio` | `0.5` | Share of scan points that must match the map to accept a pose. Lower (e.g. `0.3`) if much of the scene is not in the map; `0.0` disables the check |
+
 ## 6. ROS 2 Topics
 
 | Topic | Message Type | Publisher |
@@ -326,7 +376,9 @@ killall -9 gzserver gzclient
 
 **KISS-Matcher global relocalization keeps failing** - Check whether `/registered_scan` has data, confirm that `prior_pcd_file` points to the PCD of the current environment, ensure that the `base_footprint` &rarr; `livox_frame` TF can be queried, rotate the robot in place or move a short distance to increase accumulated point-cloud overlap, and consider increasing `voxel_resolution` to reduce memory pressure for large-map matching.
 
-**TF jitter or Nav2 pose jumps** - Check whether `small_gicp_relocalization` and `global_relocalization_kiss_matcher` are running at the same time. Only one node may publish `map` &rarr; `odom` at once.
+**Coarse-to-fine small_gicp keeps rejecting matches** - `Fine GICP rejected` with a low inlier ratio means the scan does not fit the map at the current guess. Give a closer **"2D Pose Estimate"**, set `init_pose` to the robot's spawn pose, or increase `coarse_max_dist_sq`. If the inlier ratio is just under the threshold while the pose looks correct in RViz, lower `min_inlier_ratio`.
+
+**TF jitter or Nav2 pose jumps** - Check whether more than one of `small_gicp_relocalization`, `global_small_gicp_relocalization` and `global_relocalization_kiss_matcher` is running at the same time. Only one node may publish `map` &rarr; `odom` at once.
 
 **Real LiDAR has no data** - Check the Ethernet connection, confirm the IP addresses in `MID360_config.json`, and confirm that Livox-SDK2 is installed.
 
